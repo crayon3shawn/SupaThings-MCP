@@ -133,4 +133,4 @@ build/Release
 
 # MCP specific
 .mcp/
-mcp-debug.log 
+mcp-debug.log .cursorrules
