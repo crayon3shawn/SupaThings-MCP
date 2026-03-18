@@ -1,16 +1,28 @@
 {
-  "name": "things-mcp",
-  "version": "0.1.0",
-  "description": "A Model Context Protocol (MCP) server that provides seamless integration with the Things productivity app.",
+  "name": "supathings-mcp",
+  "version": "0.4.0",
+  "description": "SupaThings MCP: a Things 3 MCP server with SQLite reads, URL scheme writes, and optional AppleScript diagnostics.",
   "main": "dist/index.js",
   "type": "module",
   "private": false,
   "bin": {
+    "supathings-mcp": "dist/index.js",
     "things-mcp": "dist/index.js"
   },
+  "files": [
+    "dist",
+    "readme.md",
+    "LICENSE",
+    "NOTICE"
+  ],
   "scripts": {
     "build": "tsc",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "smoke": "node scripts/smoke-test.mjs",
+    "smoke:mcp": "node scripts/mcp-smoke.mjs",
+    "clients:install": "bash scripts/install-clients.sh --all",
+    "clients:uninstall": "bash scripts/uninstall-clients.sh --all",
+    "prepack": "pnpm build"
   },
   "keywords": [
     "mcp",
@@ -20,8 +32,11 @@
     "culturedcode.com/things",
     "culturedcode.com/things/mcp"
   ],
-  "author": "Dimitrios Filippou <info@jimfilippou.com>",
-  "license": "ISC",
+  "author": "soycanopa",
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
   "packageManager": "pnpm@10.11.1",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",

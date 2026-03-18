@@ -1,320 +1,297 @@
-# Things MCP Server
-[![Trust Score](https://archestra.ai/mcp-catalog/api/badge/quality/jimfilippou/things-mcp)](https://archestra.ai/mcp-catalog/jimfilippou__things-mcp)
+# SupaThings MCP
 
-A Model Context Protocol (MCP) server that provides seamless integration with the [Things](https://culturedcode.com/things/) productivity app. This server enables AI assistants to create, update, and manage your todos and projects in Things using its comprehensive URL scheme.
+[![npm version](https://img.shields.io/npm/v/supathings-mcp.svg)](https://www.npmjs.com/package/supathings-mcp)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Node](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](https://nodejs.org)
 
-## Features
+SupaThings MCP is a Things 3 MCP server for macOS.
 
-- ✅ **Full Things URL Scheme Support** - Complete implementation of all Things URL commands
-- ✅ **Create Todos** - Add single or multiple todos with rich metadata
-- ✅ **Create Projects** - Build projects with nested todos and organization
-- ✅ **Update Items** - Modify existing todos and projects
-- ✅ **Smart Scheduling** - Support for natural language dates and times
-- ✅ **Advanced Organization** - Tags, areas, headings, and checklist items
-- ✅ **JSON Operations** - Complex batch operations via JSON
-- ✅ **Search & Navigation** - Find and show specific items or lists
-- ✅ **Proper URL Encoding** - Handles special characters and spaces correctly
+It was built to solve a practical gap: AI agents can write to Things via `things:///`, but they cannot reliably understand your real project structure from URL commands alone.
 
-## Prerequisites
+SupaThings combines SQLite-based reads with official URL-scheme writes, so agents can both understand and act safely.
 
-- **macOS** - Required for Things app integration
-- **Things 3** - The Things app must be installed and running
-- **Node.js** - Version 16 or higher
-- **MCP Client** - Such as Claude Desktop app or any MCP-compatible client
+## Table of Contents
 
-## Installation
+- [Quick Start](#quick-start)
+- [What This MCP Server Does (and Why It Exists)](#what-this-mcp-server-does-and-why-it-exists)
+- [Current Scope (v0.4.0)](#current-scope-v040)
+- [How It Works](#how-it-works)
+- [Things-Native Philosophy](#things-native-philosophy)
+- [Recommended Workflows](#recommended-workflows)
+- [Available Tools](#available-tools)
+- [Token and Context Efficiency](#token-and-context-efficiency)
+- [Requirements](#requirements)
+- [Build and Smoke Tests](#build-and-smoke-tests)
+- [Packaging and Release](#packaging-and-release)
+- [Project Structure](#project-structure)
+- [Attribution](#attribution)
+- [Support](#support)
+- [License](#license)
 
-### Using npx (Recommended)
+## Quick Start
 
-No installation required! Use directly with:
-
-```bash
-npx things-mcp
-```
-
-### Global Installation
+### 1) Run with npx (no install)
 
 ```bash
-npm install -g things-mcp
+npx -y supathings-mcp
 ```
 
-## Configuration
+### 2) Global install from npm
 
-### Claude Desktop
+```bash
+# Install globally
+npm install -g supathings-mcp
 
-Add the server to your Claude Desktop configuration file:
+# Run
+supathings-mcp
+```
 
-**macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
+Alias also available:
 
-**Using npx (recommended):**
+```bash
+things-mcp
+```
+
+### 3) Build from source
+
+```bash
+npm install
+npm run build
+node dist/index.js
+```
+
+### 4) MCP config example
 
 ```json
 {
   "mcpServers": {
-    "things": {
+    "supathings": {
       "command": "npx",
-      "args": ["-y", "things-mcp"]
+      "args": ["-y", "supathings-mcp"]
     }
   }
 }
 ```
 
-**Using global installation:**
+### 5) Configure MCP in your client (copy/paste)
 
-```json
-{
-  "mcpServers": {
-    "things": {
-      "command": "things-mcp"
-    }
-  }
-}
+Codex:
+
+```bash
+codex mcp add supathings -- npx -y supathings-mcp
 ```
 
-## Usage
+Claude Code:
 
-Once configured, you can interact with Things through your MCP client using natural language. Here are some examples:
-
-### Creating Todos
-
-```
-"Create a todo to buy groceries for tonight"
-"Add a todo 'Call dentist' with a deadline of next Friday"
-"Create multiple todos: milk, bread, eggs in my Shopping project"
+```bash
+claude mcp add --transport stdio supathings -- npx -y supathings-mcp
 ```
 
-### Creating Projects
+Gemini CLI:
 
-```
-"Create a project called 'Website Redesign' in my Work area"
-"Make a project 'Vacation Planning' with todos: book flights, reserve hotel, research activities"
-```
-
-### Updating Items
-
-```
-"Update my 'Call dentist' todo to be due tomorrow"
-"Add notes to my website project about the new color scheme"
-"Mark the groceries todo as completed"
+```bash
+gemini mcp add -s user supathings npx -y supathings-mcp
 ```
 
-### Organization
+## What This MCP Server Does (and Why It Exists)
 
-```
-"Show my Today list"
-"Search for all todos tagged with 'urgent'"
-"Open the Someday list filtered by work tags"
-```
+MCP servers expose tools over a standard protocol so AI clients can call them programmatically.
 
-## Available Commands
+In Things, there are two realities:
 
-### add-todo
+- The `things:///` URL scheme is excellent for creating/updating/navigating items.
+- URL commands alone do not expose full structural context (project hierarchy, headings, checklist relationships, planning summaries).
 
-Create a new todo with extensive customization options:
+SupaThings was built to bridge that split.
 
-- **title/titles** - Single title or multiple titles separated by newlines
-- **notes** - Rich text notes (max 10,000 characters)
-- **when** - Natural language scheduling (today, tomorrow, evening, specific dates)
-- **deadline** - Due dates with natural language support
-- **tags** - Array of tag names for organization
-- **checklist-items** - Subtasks within the todo
-- **list/list-id** - Project or area assignment
-- **heading/heading-id** - Specific heading within projects
-- **completed/canceled** - Set completion status
-- **show-quick-entry** - Show quick entry dialog
-- **reveal** - Navigate to created todo
+Technical approach:
 
-### add-project
+- Read path: query local Things SQLite data for structure and context.
+- Write path: execute official `things:///` URL actions for safe interoperability.
+- Planning path: add semantic tools for heading inference, validation, project summaries, and task placement.
 
-Create a new project with full configuration:
+Why this is useful in practice:
 
-- **title** - Project name
-- **notes** - Project description
-- **when** - Scheduling options
-- **deadline** - Project due date
-- **tags** - Organization tags
-- **area/area-id** - Area assignment
-- **to-dos** - Array of todo titles to create within project
-- **completed/canceled** - Project status
-- **reveal** - Navigate to created project
+- Better decisions: agents can place tasks under the right heading.
+- Lower token usage: compact structural answers instead of large raw dumps.
+- Safer automation: writes stay on official Things-supported surfaces.
+- More predictable workflows: clear split between data understanding and data mutation.
 
-### update
+## Current Scope (v0.4.0)
 
-Modify existing todos:
+Current release: `0.4.0`
 
-- **id** - Todo ID (required)
-- **auth-token** - Authorization token (required)
-- **title** - New title
-- **notes/prepend-notes/append-notes** - Note modifications
-- **when** - Reschedule
-- **deadline** - Change due date
-- **tags/add-tags** - Tag management
-- **checklist-items** - Modify checklist
-- **list/heading** - Move to different location
-- **completed/canceled** - Status changes
-- **duplicate** - Create copy before updating
+Shipped scope today:
 
-### update-project
+- Tool surface: `37` MCP tools
+- Read model: local Things SQLite database (areas, projects, headings, todos, tags, checklist items)
+- Write model: official `things:///` URL scheme
+- Semantic layer: heading inference, heading validation, project structure summaries, task placement suggestions
+- Optional AppleScript actions: runtime-gated
 
-Modify existing projects with similar options to update command.
+Current boundaries:
 
-### show
+- macOS + local Things installation required
+- recurring template rows are intentionally excluded from read queries
+- headings are easiest to guarantee at project creation time
+- adding missing headings to existing projects remains constrained by Things capabilities
 
-Navigate to specific items or lists:
+## How It Works
 
-- **id** - Specific item ID or built-in list (inbox, today, anytime, etc.)
-- **query** - Search by name
-- **filter** - Filter by tags
+Three-layer model:
 
-### search
+- SQLite layer for rich reads of local Things data
+- `things:///` layer for writes, updates, moves, and navigation
+- AppleScript layer for optional lightweight app actions (`show-quick-entry`, `log-completed`, `empty-trash`)
 
-Search across all Things data:
+This split is deliberate: read from local truth, write through supported Things APIs.
 
-- **query** - Search terms
+## Things-Native Philosophy
 
-### json
+SupaThings is opinionated here: Things should be treated like Things.
 
-Advanced batch operations using JSON format for complex project structures.
+Headings are modeled as semantic groupings (categories, work blocks, deliverables), not as a Jira-style workflow board by default.
 
-### version
+That changes:
 
-Get Things app and URL scheme version information.
+- how headings are inferred
+- how project summaries are generated
+- how task placement is suggested
 
-## Authorization
+## Recommended Workflows
 
-Some operations (updates) require an authorization token from Things:
+### New project with headings
 
-1. **macOS**: Things → Settings → General → Enable Things URLs → Manage
-2. **iOS**: Settings → General → Things URLs
+Use when the project does not exist yet:
 
-Copy your unique token and use it with update operations.
+1. `suggest-headings`
+2. `create-project-with-headings`
+3. optionally verify with `get-projects` or `get-project-structure`
 
-## Getting Item IDs
+### Existing project missing headings
 
-To update specific items, you need their IDs:
+Use when the project already exists but needs structure:
 
-### macOS
+1. `get-headings` or `suggest-headings`
+2. create missing headings manually in Things
+3. `validate-headings`
+4. create or move tasks into those headings
 
-- Control-click on todo/project → Share → Copy Link
-- Control-click on list in sidebar → Share → Copy Link
+Why: creating headings is most reliable during brand-new project creation.
 
-### iOS
+### Existing project with structure already in place
 
-- Tap todo/project → toolbar → Share → Copy Link
-- Navigate to list → top right → Share → Copy Link
+1. `get-project-structure`
+2. `summarize-project`
+3. `suggest-task-placement`
+4. create or move tasks into the chosen headings
 
-## Error Handling
+## Available Tools
 
-The server includes comprehensive error handling:
+Current exposed tools: `37`
 
-- Invalid parameters are caught by Zod validation
-- Things URL failures are reported with clear messages
-- Missing authorization tokens are detected
-- Network and system errors are handled gracefully
+| Category | Tools |
+| --- | --- |
+| Read and inspection | `app-status`, `version`, `get-areas`, `get-tags`, `get-projects`, `get-headings`, `get-project-structure`, `get-todos`, `get-inbox`, `get-today`, `get-upcoming`, `get-anytime`, `get-someday`, `get-logbook`, `get-trash`, `get-tagged-items`, `get-recent`, `search-todos`, `search-items`, `search-advanced` |
+| Semantic planning | `suggest-headings`, `validate-headings`, `suggest-task-placement`, `summarize-project` |
+| Write and navigation | `add-todo`, `add-project`, `create-project-with-headings`, `update`, `update-project`, `update-todo`, `show`, `show-item`, `search`, `json` |
+| Optional AppleScript | `show-quick-entry`, `log-completed`, `empty-trash` |
 
-## Examples
+If Apple Events are unavailable, these fail gracefully.
 
-### Basic Todo Creation
+## Token and Context Efficiency
 
-```javascript
-// Creates a simple todo
-{
-  "title": "Buy milk",
-  "when": "today",
-  "tags": ["groceries"]
-}
-```
+SupaThings is designed to reduce context burn in AI workflows.
 
-### Complex Project Creation
+Current efficiency features:
 
-```javascript
-// Creates a project with multiple todos and organization
-{
-  "title": "Plan Birthday Party",
-  "area": "Personal",
-  "when": "next week",
-  "to-dos": [
-    "Send invitations",
-    "Order cake",
-    "Buy decorations",
-    "Plan menu"
-  ],
-  "tags": ["family", "celebration"],
-  "reveal": true
-}
+- concise text responses
+- structured payloads without duplicating full JSON in text output
+- `detail: "compact" | "full"` on major read/search tools
+- `limit` on major list/search tools
+- `get-project-structure` for lightweight structural inspection
+- `summarize-project` for planning-focused summaries
+- `suggest-task-placement` for semantic placement suggestions
+
+## Requirements
+
+- macOS
+- Things 3 installed locally
+- Node.js 22+
+- npm 10+
+- Apple Events permission only if you want optional AppleScript actions
+
+## Build and Smoke Tests
+
+```bash
+npm run build
+npm run smoke
+npm run smoke:mcp
 ```
 
-### JSON Batch Operation
+Smoke coverage includes:
 
-```javascript
-// Complex structure with headings and nested todos
-{
-  "data": JSON.stringify([
-    {
-      "type": "project",
-      "attributes": {
-        "title": "Website Redesign",
-        "area": "Work",
-        "items": [
-          {
-            "type": "heading",
-            "attributes": { "title": "Design Phase" }
-          },
-          {
-            "type": "to-do",
-            "attributes": {
-              "title": "Create wireframes",
-              "when": "today"
-            }
-          }
-        ]
-      }
-    }
-  ])
-}
+- server startup over stdio
+- tool listing
+- Things app availability
+- SQLite access
+- project and heading inspection
+- semantic tools (`suggest-headings`, `get-project-structure`, `suggest-task-placement`, `summarize-project`)
+
+## Packaging and Release
+
+### Create local tarball
+
+```bash
+npm pack
 ```
 
-## Troubleshooting
+### Full release guide
 
-### Things Not Opening
+See:
 
-- Ensure Things 3 is installed and updated
-- Check that Things URLs are enabled in settings
-- Verify the MCP server is running correctly
+- `docs/PUBLISHING_GUIDE.md`
 
-### Authorization Errors
+Quick release summary:
 
-- Get your auth token from Things settings
-- Include auth-token parameter for update operations
-- Ensure token is copied correctly without extra spaces
+1. Validate build and smoke tests.
+2. Commit and push to your GitHub repo.
+3. Create and push an annotated tag (for example `v0.4.0`).
+4. Create a GitHub release from that tag.
+5. Publish to npm (`npm publish --access public`).
+6. Verify `npx -y supathings-mcp` and client setup commands.
 
-### Connection Issues
+## Project Structure
 
-- Restart Claude Desktop or your MCP client
-- Check the configuration file syntax
-- Look for errors in client logs
+- [src/index.ts](src/index.ts): MCP server entrypoint
+- [src/views.ts](src/views.ts): compact/full serializers
+- [src/headings.ts](src/headings.ts): heading semantics and inference
+- [src/project-structure.ts](src/project-structure.ts): project structural analysis
+- [src/task-placement.ts](src/task-placement.ts): heading placement suggestions
+- [src/project-summary.ts](src/project-summary.ts): planning-oriented summaries
+- [scripts/smoke-test.mjs](scripts/smoke-test.mjs): structural environment smoke test
+- [scripts/mcp-smoke.mjs](scripts/mcp-smoke.mjs): MCP protocol smoke test
+- [scripts/install-clients.sh](scripts/install-clients.sh): multi-client MCP installer
+- [scripts/uninstall-clients.sh](scripts/uninstall-clients.sh): multi-client MCP uninstall helper
+- [docs/PUBLISHING_GUIDE.md](docs/PUBLISHING_GUIDE.md): GitHub + npm publication guide
 
-## Contributing
+## Attribution
 
-Contributions are welcome! Please:
+This project builds on prior work and ideas from:
 
-1. Fork the repository
-2. Create a feature branch
-3. Submit a pull request
+- [jimfilippou/things-mcp](https://github.com/jimfilippou/things-mcp)
+- [hald/things-mcp](https://github.com/hald/things-mcp)
+- [thingsapi/things.py](https://github.com/thingsapi/things.py)
 
-## License
-
-MIT License - see LICENSE file for details.
-
-## Related
-
-- [Things URL Scheme Documentation](https://culturedcode.com/things/support/articles/2803573/)
-- [Model Context Protocol](https://modelcontextprotocol.io/)
-- [Claude Desktop](https://claude.ai/desktop)
+Licensing and attribution details are included in [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 ## Support
 
-- 🐛 **Bug Reports**: Open an issue on GitHub
-- 💡 **Feature Requests**: Open an issue with enhancement label
-- 📚 **Documentation**: Check the Things URL scheme docs
-- 💬 **Questions**: Open a discussion on GitHub
+- 🐛 Bug Reports: Open an issue on GitHub ([Issues](https://github.com/jimfilippou/things-mcp/issues))
+- 💡 Feature Requests: Open an issue with enhancement label ([New issue](https://github.com/jimfilippou/things-mcp/issues/new))
+- 📚 Documentation: Check the Things URL scheme docs ([Things URL Scheme](https://culturedcode.com/things/support/articles/2803573/))
+- 💬 Questions: Open a discussion on GitHub ([Discussions](https://github.com/jimfilippou/things-mcp/discussions))
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
