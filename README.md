@@ -39,11 +39,7 @@ npx -y supathings-mcp
 ### 2) Global install from npm
 
 ```bash
-# Install globally
 npm install -g supathings-mcp
-
-# Run
-supathings-mcp
 ```
 
 Alias also available:
