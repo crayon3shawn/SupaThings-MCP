@@ -134,3 +134,7 @@ build/Release
 # MCP specific
 .mcp/
 mcp-debug.log .cursorrules
+linkedin-supathings-launch-en.svg
+.gitignore
+linkedin-supathings-launch.svg
+.gitignore
