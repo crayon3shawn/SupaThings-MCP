@@ -135,42 +135,42 @@ export function summarizeProject(tasks: TaskLike[], projectUuid: string) {
   const observations: string[] = [];
   if (busiestHeading) {
     observations.push(
-      `El heading con más carga actual es ${busiestHeading.headingTitle} (${busiestHeading.todoCount} tareas, ${busiestHeading.incomplete} incompletas).`
+      `目前任務最集中的 heading 是「${busiestHeading.headingTitle}」（共 ${busiestHeading.todoCount} 個任務，${busiestHeading.incomplete} 個未完成）。`
     );
   }
   if (emptiestHeadings.length > 0) {
     observations.push(
-      `Hay ${emptiestHeadings.length} headings sin tareas: ${emptiestHeadings.map((entry) => entry.headingTitle).join(", ")}.`
+      `有 ${emptiestHeadings.length} 個 heading 尚無任務：${emptiestHeadings.map((entry) => entry.headingTitle).join("、")}。`
     );
   }
   if (structure.todosWithoutHeading.length > 0) {
-    observations.push(`Hay ${structure.todosWithoutHeading.length} tareas sin heading asignado.`);
+    observations.push(`有 ${structure.todosWithoutHeading.length} 個任務尚未歸屬任何 heading。`);
   }
   if (overdue.length > 0) {
-    observations.push(`Hay ${overdue.length} tareas vencidas que requieren atención.`);
+    observations.push(`有 ${overdue.length} 個任務已逾期，需要處理。`);
   }
   if (upcoming.length > 0) {
-    observations.push(`Hay ${upcoming.length} tareas con fecha próxima o activa para revisar.`);
+    observations.push(`有 ${upcoming.length} 個任務即將到期或已啟動，需要確認。`);
   }
   if (observations.length === 0) {
-    observations.push("La estructura del proyecto se ve balanceada y sin huecos obvios.");
+    observations.push("專案結構看起來均衡，沒有明顯缺口。");
   }
 
   const nextActions: string[] = [];
   if (overdue.length > 0) {
-    nextActions.push("Atender o reprogramar primero las tareas vencidas.");
+    nextActions.push("優先處理或重新安排逾期任務。");
   }
   if (structure.todosWithoutHeading.length > 0) {
-    nextActions.push("Ubicar las tareas sin heading para mantener la estructura consistente.");
+    nextActions.push("將未歸屬 heading 的任務分類，以維持結構的一致性。");
   }
   if (emptiestHeadings.length > 0) {
-    nextActions.push("Revisar si los headings vacíos siguen siendo útiles o si conviene poblarlos con próximas tareas.");
+    nextActions.push("檢視空白 heading 是否仍有意義，或考慮填入下一步任務。");
   }
   if (upcoming.length > 0) {
-    nextActions.push("Confirmar las próximas tareas activas para que reflejen la prioridad real del proyecto.");
+    nextActions.push("確認即將到期的任務，確保反映專案的真實優先順序。");
   }
   if (!nextActions.length) {
-    nextActions.push("Usar la estructura actual del proyecto como base para seguir agregando tareas nuevas.");
+    nextActions.push("以現有結構為基礎，繼續新增任務。");
   }
 
   const planningSignals = {
@@ -205,18 +205,18 @@ export function summarizeProject(tasks: TaskLike[], projectUuid: string) {
     observations,
     nextActions,
     summaryText: [
-      `Proyecto: ${structure.project.title}.`,
-      `Tiene ${structure.headings.length} headings y ${structure.todos.length} tareas.`,
+      `專案：${structure.project.title}。`,
+      `共有 ${structure.headings.length} 個 heading、${structure.todos.length} 個任務。`,
       structure.todosWithoutHeading.length > 0
-        ? `${structure.todosWithoutHeading.length} tareas siguen sin heading.`
-        : "No hay tareas sin heading.",
+        ? `${structure.todosWithoutHeading.length} 個任務尚未歸屬 heading。`
+        : "所有任務都已歸屬 heading。",
       overdue.length > 0
-        ? `Hay ${overdue.length} tareas vencidas.`
-        : "No hay tareas vencidas.",
+        ? `有 ${overdue.length} 個任務逾期。`
+        : "沒有逾期任務。",
       busiestHeading
-        ? `La mayor concentración de tareas está en ${busiestHeading.headingTitle}.`
-        : "Todavía no hay un heading dominante.",
-      `Prioridad de planificación: ${planningPriority}.`,
+        ? `任務最集中的 heading 是「${busiestHeading.headingTitle}」。`
+        : "目前尚無主導性的 heading。",
+      `規劃優先度：${planningPriority}。`,
     ].join(" "),
   };
 }

@@ -16,13 +16,14 @@
     "NOTICE"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --outfile=dist/index.js --external:node:* --external:node --external:@modelcontextprotocol/* --external:zod",
     "start": "node dist/index.js",
     "smoke": "node scripts/smoke-test.mjs",
     "smoke:mcp": "node scripts/mcp-smoke.mjs",
     "clients:install": "bash scripts/install-clients.sh --all",
     "clients:uninstall": "bash scripts/uninstall-clients.sh --all",
-    "prepack": "pnpm build"
+    "prepack": "pnpm build",
+    "test": "vitest run"
   },
   "keywords": [
     "mcp",
@@ -44,6 +45,8 @@
   },
   "devDependencies": {
     "@types/node": "^22.15.30",
-    "typescript": "^5.8.3"
+    "esbuild": "^0.28.0",
+    "typescript": "^5.8.3",
+    "vitest": "^4.1.4"
   }
 }
