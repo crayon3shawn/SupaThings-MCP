@@ -16,7 +16,7 @@
     "NOTICE"
   ],
   "scripts": {
-    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --outfile=dist/index.js --external:node:* --external:node --external:@modelcontextprotocol/* --external:zod",
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --outfile=dist/index.js --external:node:* --external:node --external:@modelcontextprotocol/* --external:zod --external:jose",
     "start": "node dist/index.js",
     "smoke": "node scripts/smoke-test.mjs",
     "smoke:mcp": "node scripts/mcp-smoke.mjs",
@@ -41,6 +41,7 @@
   "packageManager": "pnpm@10.11.1",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",
+    "jose": "^6.3.0",
     "zod": "^3.25.56"
   },
   "devDependencies": {
