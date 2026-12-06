@@ -9,7 +9,6 @@ import { DatabaseSync } from "node:sqlite";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { createServer } from "node:http";
 import { z } from "zod";
 import {
   applyLimit,
@@ -28,6 +27,9 @@ import {
 import { buildProjectStructure } from "./project-structure.js";
 import { summarizeProject } from "./project-summary.js";
 import { suggestTaskPlacement } from "./task-placement.js";
+import { createAuditLogger, resolveAuditLogPath } from "./audit-log.js";
+import { createHttpServer, createToolGuard } from "./http-server.js";
+import { createCfVerifier, HttpConfigError, loadHttpConfig } from "./http-security.js";
 
 const execFileAsync = promisify(execFile);
 const THINGS_APP_NAME = "Things3";
@@ -99,6 +101,35 @@ const server = new McpServer({
   name: "supathings-mcp",
   version: "0.4.0",
 });
+
+const transportMode = process.env.THINGS_MCP_TRANSPORT ?? "stdio";
+const httpHost = process.env.THINGS_MCP_HOST ?? "127.0.0.1";
+const httpPort = parseInt(process.env.THINGS_MCP_PORT ?? "8051", 10);
+
+// HTTP mode: validate security config first (fail closed), then gate/wrap tool registration.
+// stdio mode is left completely untouched.
+let httpRuntime: ReturnType<typeof loadHttpConfig> | null = null;
+let httpAudit: ReturnType<typeof createAuditLogger> | null = null;
+if (transportMode === "http") {
+  try {
+    httpRuntime = loadHttpConfig(process.env);
+  } catch (error) {
+    if (error instanceof HttpConfigError) {
+      process.stderr.write(`SupaThings MCP: ${error.message}\n`);
+      process.exit(1);
+    }
+    throw error;
+  }
+  httpAudit = createAuditLogger(resolveAuditLogPath(httpRuntime.auditLogPath));
+  const guard = createToolGuard({ config: httpRuntime, audit: httpAudit });
+  const registerTool = server.tool.bind(server) as (...args: unknown[]) => unknown;
+  (server as { tool: unknown }).tool = (name: string, ...rest: unknown[]) => {
+    if (!guard.isEnabled(name)) return undefined;
+    const last = rest.length - 1;
+    rest[last] = guard.wrap(name, rest[last] as never);
+    return registerTool(name, ...rest);
+  };
+}
 
 function text(value: unknown): string {
   return String(value ?? "");
@@ -2060,39 +2091,24 @@ server.tool(
   }
 );
 
-const transportMode = process.env.THINGS_MCP_TRANSPORT ?? "stdio";
-const httpHost = process.env.THINGS_MCP_HOST ?? "127.0.0.1";
-const httpPort = parseInt(process.env.THINGS_MCP_PORT ?? "8051", 10);
-
-if (transportMode === "http") {
-  const httpServer = createServer((req, res) => {
-    if (req.method !== "POST") {
-      res.writeHead(405, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null }));
-      return;
-    }
-
-    let rawBody = "";
-    req.on("data", (chunk) => { rawBody += chunk; });
-    req.on("end", async () => {
-      try {
-        const parsedBody = JSON.parse(rawBody);
-        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-        await server.connect(transport);
-        await transport.handleRequest(req, res, parsedBody);
-        res.on("close", () => { transport.close(); });
-      } catch (error) {
-        process.stderr.write(`MCP request error: ${error}\n`);
-        if (!res.headersSent) {
-          res.writeHead(500, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32603, message: "Internal server error" }, id: null }));
-        }
-      }
-    });
+if (transportMode === "http" && httpRuntime && httpAudit) {
+  const config = httpRuntime;
+  const httpServer = createHttpServer({
+    config,
+    audit: httpAudit,
+    cfVerify: config.cfAccess ? createCfVerifier(config.cfAccess) : null,
+    handleMcp: async (req, res, body) => {
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+      await server.connect(transport);
+      await transport.handleRequest(req, res, body);
+      res.on("close", () => { transport.close(); });
+    },
   });
 
   httpServer.listen(httpPort, httpHost, () => {
-    process.stderr.write(`SupaThings MCP listening on http://${httpHost}:${httpPort}\n`);
+    process.stderr.write(
+      `SupaThings MCP listening on http://${httpHost}:${httpPort} (auth: bearer${config.cfAccess ? " + cloudflare-access" : ""}, audit log: ${httpAudit?.path})\n`
+    );
   });
 
   const shutdown = () => httpServer.close(() => process.exit(0));
