@@ -30,6 +30,11 @@ import { suggestTaskPlacement } from "./task-placement.js";
 import { createAuditLogger, resolveAuditLogPath } from "./audit-log.js";
 import { createHttpServer, createToolGuard } from "./http-server.js";
 import { createCfVerifier, HttpConfigError, loadHttpConfig } from "./http-security.js";
+import {
+  buildLogCompletedScript,
+  buildOsascriptArgs,
+  THINGS_ID_PATTERN,
+} from "./applescript.js";
 
 const execFileAsync = promisify(execFile);
 const THINGS_APP_NAME = "Things3";
@@ -271,17 +276,17 @@ async function assertThingsInstalled(): Promise<void> {
   throw new Error("Unable to find Things 3 in /Applications or by app name");
 }
 
-async function runAppleScript(script: string): Promise<string> {
+async function runAppleScript(script: string, argv: readonly string[] = []): Promise<string> {
   await assertThingsInstalled();
-  const args = script.split("\n").flatMap((line) => ["-e", line]);
-  return runCommand("osascript", args);
+  return runCommand("osascript", buildOsascriptArgs(script, argv));
 }
 
 async function tryAppleScript(
-  script: string
+  script: string,
+  argv: readonly string[] = []
 ): Promise<{ ok: true; output: string } | { ok: false; error: string }> {
   try {
-    return { ok: true, output: await runAppleScript(script) };
+    return { ok: true, output: await runAppleScript(script, argv) };
   } catch (error) {
     return {
       ok: false,
@@ -1707,7 +1712,13 @@ server.tool(
 server.tool(
   "log-completed",
   {
-    ids: z.array(z.string()).describe("IDs of todos to move to Logbook"),
+    ids: z
+      .array(
+        z.string().regex(THINGS_ID_PATTERN, "Invalid Things to-do ID")
+      )
+      .min(1)
+      .max(500)
+      .describe("IDs of todos to move to Logbook"),
   },
   async ({ ids }) => {
     const appleScriptStatus = await getAppleScriptOperationalStatus();
@@ -1722,14 +1733,10 @@ server.tool(
       });
     }
 
-    const script = `
-tell application "${THINGS_APP_SCRIPT_TARGET}"
-	repeat with itemID in {${ids.map((id) => `"${id}"`).join(", ")}}
-		log completed to do id (itemID as text)
-	end repeat
-end tell
-    `.trim();
-    const result = await tryAppleScript(script);
+    // IDs are passed as osascript arguments (on run argv), never spliced into
+    // the script source, so they cannot inject AppleScript.
+    const script = buildLogCompletedScript(THINGS_APP_SCRIPT_TARGET);
+    const result = await tryAppleScript(script, ids);
     return buildTextResponse(
       result.ok ? "Logged completed todos" : "Unable to log completed todos",
       result.ok ? { success: true, ids } : { success: false, ids, error: result.error }
