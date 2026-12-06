@@ -4,6 +4,16 @@ All notable changes to **SupaThings MCP** will be documented in this file.
 
 The format is loosely based on Keep a Changelog and grouped by release themes.
 
+## [Unreleased]
+
+### Security
+- HTTP mode hardening for remote (cloudflared) use: required `THINGS_MCP_TOKEN` bearer auth (constant-time), optional Cloudflare Access JWT verification (`CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`, via `jose`), Host header allowlist (`THINGS_MCP_ALLOWED_HOSTS`), explicit tool tier allowlist (`THINGS_MCP_ENABLE_TOOLS`), `auth-token` masking in tool output/errors, JSON Lines audit log (`THINGS_MCP_AUDIT_LOG`), write rate limit, body size limit (413), and request timeouts. stdio behavior is unchanged.
+- HTTP mode now rejects `add-todo` `use-clipboard`/`titles` and `add-project` `to-dos`.
+
+### Added
+- README section on remote (HTTP) deployment (launchd, cloudflared, Cloudflare Access).
+- vitest suites for the HTTP security modules.
+
 ## [0.4.0] - 2026-03-16
 
 ### Added

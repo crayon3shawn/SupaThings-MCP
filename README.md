@@ -24,6 +24,7 @@ SupaThings combines SQLite-based reads with official URL-scheme writes, so agent
 - [Build and Smoke Tests](#build-and-smoke-tests)
 - [Packaging and Release](#packaging-and-release)
 - [Project Structure](#project-structure)
+- [遠端（HTTP）部署](#遠端http部署)
 - [Attribution](#attribution)
 - [Support](#support)
 - [License](#license)
@@ -270,6 +271,112 @@ Quick release summary:
 - [scripts/install-clients.sh](scripts/install-clients.sh): multi-client MCP installer
 - [scripts/uninstall-clients.sh](scripts/uninstall-clients.sh): multi-client MCP uninstall helper
 - [docs/PUBLISHING_GUIDE.md](docs/PUBLISHING_GUIDE.md): GitHub + npm publication guide
+
+## 遠端（HTTP）部署
+
+預設的 stdio 模式完全不受影響。若要透過 cloudflared tunnel 讓遠端 MCP client 連線，請以 HTTP 模式啟動並**務必**啟用下列防護。
+
+### 環境變數
+
+| 變數 | 必填 | 預設 | 說明 |
+|---|---|---|---|
+| `THINGS_MCP_TRANSPORT` | 是 | `stdio` | 設為 `http` 啟用 HTTP 模式 |
+| `THINGS_MCP_TOKEN` | 是（HTTP） | — | Bearer token；未設定則拒絕啟動。建議 `openssl rand -hex 32` |
+| `THINGS_MCP_HOST` / `THINGS_MCP_PORT` | 否 | `127.0.0.1` / `8051` | 監聽位址；搭配 tunnel 請維持 loopback |
+| `THINGS_MCP_ALLOWED_HOSTS` | 否 | `localhost,127.0.0.1` | Host header 白名單（逗號分隔），防 DNS rebinding，不符回 403。不含 port 的項目比對任何 port；寫成 `host:port` 則需完全相符。經 tunnel 時要加入公開網域，例如 `mcp.example.com` |
+| `CF_ACCESS_TEAM_DOMAIN` | 否* | — | Cloudflare Access team，如 `myteam` 或 `myteam.cloudflareaccess.com` |
+| `CF_ACCESS_AUD` | 否* | — | Access application 的 AUD tag |
+| `THINGS_MCP_ENABLE_TOOLS` | 否 | 空 | 逗號分隔，明確開啟預設關閉的工具（如 `empty-trash,json`）；未知名稱會拒絕啟動 |
+| `THINGS_MCP_WRITE_RATE_LIMIT_PER_MIN` | 否 | `30` | 寫入類工具每分鐘上限，超過回 MCP 錯誤 |
+| `THINGS_MCP_MAX_BODY_BYTES` | 否 | `1048576` | request body 上限，超過回 413 並中止讀取 |
+| `THINGS_MCP_AUDIT_LOG` | 否 | `~/Library/Logs/SupaThings/audit.log` | 審計日誌（JSON Lines，權限 0600） |
+
+\* `CF_ACCESS_TEAM_DOMAIN` 與 `CF_ACCESS_AUD` 必須同時設定或同時不設；設定後，除了 Bearer 之外還會驗證 `Cf-Access-Jwt-Assertion`（簽章、`aud`、`exp`、`iss`），兩者都通過才放行。
+
+驗證失敗一律回 `401 {"error":"unauthorized"}`，不透露原因。
+
+### 工具分級
+
+HTTP 模式預設只註冊：**所有讀取工具**，以及**單一項目**的安全寫入（`add-todo`、`add-project`、`update`、`update-todo`、`update-project`）。以下預設**不註冊**，需用 `THINGS_MCP_ENABLE_TOOLS` 明確開啟：`empty-trash`、`json`、`create-project-with-headings`、`log-completed`、`app-status`、`version`、`show-quick-entry`、`show`、`show-item`、`search`。未列入分級表的新工具一律不開。HTTP 模式下 `add-todo` 的 `use-clipboard`、`titles` 與 `add-project` 的 `to-dos` 參數會被拒絕。工具回傳的 `auth-token` 一律遮蔽為 `auth-token=***`。
+
+### launchd LaunchAgent 範例
+
+`~/Library/LaunchAgents/com.supathings.mcp.plist`（**不要 commit**，並 `chmod 600`，因為內含 token）：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.supathings.mcp</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>/path/to/SupaThings-MCP/dist/index.js</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>THINGS_MCP_TRANSPORT</key><string>http</string>
+    <key>THINGS_MCP_PORT</key><string>8051</string>
+    <key>THINGS_MCP_TOKEN</key><string>REPLACE_WITH_LONG_RANDOM_TOKEN</string>
+    <key>THINGS_MCP_ALLOWED_HOSTS</key><string>localhost,127.0.0.1,mcp.example.com</string>
+    <key>CF_ACCESS_TEAM_DOMAIN</key><string>myteam</string>
+    <key>CF_ACCESS_AUD</key><string>REPLACE_WITH_AUD_TAG</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/YOU/Library/Logs/SupaThings/stdout.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/SupaThings/stderr.log</string>
+</dict>
+</plist>
+```
+
+```bash
+chmod 600 ~/Library/LaunchAgents/com.supathings.mcp.plist
+mkdir -p ~/Library/Logs/SupaThings
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.supathings.mcp.plist
+```
+
+### cloudflared 專用 tunnel
+
+請為本服務建立**獨立**的 tunnel，不要和其他服務共用：
+
+```bash
+cloudflared tunnel login
+cloudflared tunnel create supathings-mcp
+cloudflared tunnel route dns supathings-mcp mcp.example.com
+```
+
+`~/.cloudflared/supathings-mcp.yml`：
+
+```yaml
+tunnel: supathings-mcp
+credentials-file: /Users/YOU/.cloudflared/<TUNNEL-UUID>.json
+ingress:
+  - hostname: mcp.example.com
+    service: http://127.0.0.1:8051
+  - service: http_status:404
+```
+
+```bash
+cloudflared tunnel --config ~/.cloudflared/supathings-mcp.yml run supathings-mcp
+```
+
+### Cloudflare Access service token
+
+1. Zero Trust → **Access → Applications → Add an application → Self-hosted**，網域填 `mcp.example.com`。
+2. Zero Trust → **Access → Service Auth → Create Service Token**，記下 **Client ID** 與 **Client Secret**（Secret 只顯示一次）。
+3. 回到該 application，新增 policy：Action 選 **Service Auth**，Include 選剛建立的 service token。
+4. **AUD tag**：Access → Applications → 該 application → **Overview**，「Application Audience (AUD) Tag」；把它填入 `CF_ACCESS_AUD`。Team 名稱在 Settings → Custom Pages 或你的 `<team>.cloudflareaccess.com`。
+5. Client 請求需帶：
+   `CF-Access-Client-Id: <Client ID>`、`CF-Access-Client-Secret: <Client Secret>`，以及 `Authorization: Bearer <THINGS_MCP_TOKEN>`。
+
+### 安全注意事項
+
+- 批次（`json`、`create-project-with-headings`、`log-completed`）與 `empty-trash` 預設不開：它們可在一次呼叫中建立／修改大量資料或永久刪除垃圾桶，洩漏 token 時損害最大，且 `log-completed` 會把參數組進 AppleScript。確實需要時再用 `THINGS_MCP_ENABLE_TOOLS` 單獨開啟。
+- 讀取工具仍可讀取全部 Things 資料；請把 Bearer token 與 Access service token 視為完整資料存取權限。
+- token 不要寫進 repo；plist 與 log 權限保持 600／0600。Audit log 不記錄 token 與 Authorization header，並遮蔽參數中的 token／secret。
+- 保持 `THINGS_MCP_HOST=127.0.0.1`，只透過 tunnel 對外。
 
 ## Attribution
 
