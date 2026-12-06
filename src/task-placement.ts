@@ -38,18 +38,32 @@ type TaskLike = {
 };
 
 const STOPWORDS = new Set([
-  "de", "la", "el", "los", "las", "y", "en", "para", "con", "por", "del",
-  "the", "and", "for", "with", "to", "a", "an", "of", "on", "or"
+  "the", "and", "for", "with", "to", "a", "an", "of", "on", "or",
+  "是", "的", "了", "在", "和", "與", "或", "也", "都", "從", "到", "為", "以", "及"
 ]);
 
-function tokenize(value: string) {
-  return value
+export function chineseBigrams(value: string): string[] {
+  const chars = [...value].filter((c) => /[\u4e00-\u9fff]/.test(c));
+  const bigrams: string[] = [];
+  for (let i = 0; i < chars.length - 1; i++) {
+    bigrams.push(chars[i] + chars[i + 1]);
+  }
+  return bigrams;
+}
+
+export function tokenize(value: string): string[] {
+  const englishTokens = value
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
     .filter((token) => token.length > 1 && !STOPWORDS.has(token));
+
+  const chineseChars = [...value].filter((c) => /[\u4e00-\u9fff]/.test(c));
+  const chineseUnigrams = chineseChars.filter((c) => !STOPWORDS.has(c));
+
+  return [...englishTokens, ...chineseUnigrams, ...chineseBigrams(value)];
 }
 
 function buildHeadingCorpus(headings: TaskLike[], todos: TaskLike[]) {
@@ -128,10 +142,10 @@ export function suggestTaskPlacement(input: {
       confidence: confident ? (best.score >= 6 ? "high" : "medium") : "low",
       ambiguous,
       reason: confident
-        ? `Coincide mejor con ${best.headingTitle}${best.matches.length ? ` por: ${best.matches.join(", ")}` : ""}.`
+        ? `最符合「${best.headingTitle}」${best.matches.length ? `，匹配關鍵字：${best.matches.join("、")}` : ""}。`
         : ambiguous
-          ? "La tarea podría encajar en más de un heading existente."
-          : "No hay una coincidencia semántica suficientemente clara con los headings existentes.",
+          ? "此任務可能適合多個現有 heading，需要確認。"
+          : "與現有 heading 沒有足夠清楚的語意對應，建議手動歸類。",
       alternatives: scored
         .filter((entry) => entry.score > 0)
         .slice(0, 3)
@@ -153,6 +167,6 @@ export function suggestTaskPlacement(input: {
       needsReview: placements.filter((entry) => !entry.suggestedHeadingId).length,
     },
     guidance:
-      "Usa estas sugerencias para reutilizar los headings existentes del proyecto. Si una tarea queda con confianza baja o ambigua, conviene confirmar con el usuario antes de moverla.",
+      "請根據以上建議將任務歸屬到現有的 heading 中。若某個任務的信心度偏低或有歧義，移動前請先與使用者確認。",
   };
 }

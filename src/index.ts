@@ -26,6 +26,22 @@ import {
 import { buildProjectStructure } from "./project-structure.js";
 import { summarizeProject } from "./project-summary.js";
 import { suggestTaskPlacement } from "./task-placement.js";
+import { createAuditLogger, resolveAuditLogPath } from "./audit-log.js";
+import { createHttpServer, createToolGuard } from "./http-server.js";
+import {
+  createCfVerifier,
+  HttpConfigError,
+  isLoopbackBindHost,
+  loadHttpConfig,
+} from "./http-security.js";
+import { createStatelessMcpHandler } from "./mcp-http.js";
+import { maskAuthToken, maskToolResultUrls } from "./redact.js";
+import { buildThingsUrl, buildURLParams, openThingsArgv } from "./things-url.js";
+import {
+  buildLogCompletedScript,
+  buildOsascriptArgs,
+  THINGS_ID_PATTERN,
+} from "./applescript.js";
 
 const execFileAsync = promisify(execFile);
 const THINGS_APP_NAME = "Things3";
@@ -97,6 +113,35 @@ const server = new McpServer({
   name: "supathings-mcp",
   version: "0.4.0",
 });
+
+const transportMode = process.env.THINGS_MCP_TRANSPORT ?? "stdio";
+const httpHost = process.env.THINGS_MCP_HOST?.trim() || "127.0.0.1";
+const httpPort = parseInt(process.env.THINGS_MCP_PORT ?? "8051", 10);
+
+// HTTP mode: validate security config first (fail closed), then gate/wrap tool registration.
+// stdio mode is left completely untouched.
+let httpRuntime: ReturnType<typeof loadHttpConfig> | null = null;
+let httpAudit: ReturnType<typeof createAuditLogger> | null = null;
+if (transportMode === "http") {
+  try {
+    httpRuntime = loadHttpConfig(process.env);
+  } catch (error) {
+    if (error instanceof HttpConfigError) {
+      process.stderr.write(`SupaThings MCP: ${error.message}\n`);
+      process.exit(1);
+    }
+    throw error;
+  }
+  httpAudit = createAuditLogger(resolveAuditLogPath(httpRuntime.auditLogPath));
+  const guard = createToolGuard({ config: httpRuntime, audit: httpAudit });
+  const registerTool = server.tool.bind(server) as (...args: unknown[]) => unknown;
+  (server as { tool: unknown }).tool = (name: string, ...rest: unknown[]) => {
+    if (!guard.isEnabled(name)) return undefined;
+    const last = rest.length - 1;
+    rest[last] = guard.wrap(name, rest[last] as never);
+    return registerTool(name, ...rest);
+  };
+}
 
 function text(value: unknown): string {
   return String(value ?? "");
@@ -205,10 +250,10 @@ function buildTextResponse(message: string, data?: unknown) {
     content: [
       {
         type: "text" as const,
-        text: message,
+        text: maskAuthToken(message),
       },
     ],
-    structuredContent: data ? { data } : undefined,
+    structuredContent: data ? { data: maskToolResultUrls(data) } : undefined,
   };
 }
 
@@ -219,7 +264,7 @@ async function runCommand(command: string, args: string[]): Promise<string> {
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Unknown command error";
-    throw new Error(`${command} failed: ${message}`);
+    throw new Error(maskAuthToken(`${command} failed: ${message}`));
   }
 }
 
@@ -238,17 +283,17 @@ async function assertThingsInstalled(): Promise<void> {
   throw new Error("Unable to find Things 3 in /Applications or by app name");
 }
 
-async function runAppleScript(script: string): Promise<string> {
+async function runAppleScript(script: string, argv: readonly string[] = []): Promise<string> {
   await assertThingsInstalled();
-  const args = script.split("\n").flatMap((line) => ["-e", line]);
-  return runCommand("osascript", args);
+  return runCommand("osascript", buildOsascriptArgs(script, argv));
 }
 
 async function tryAppleScript(
-  script: string
+  script: string,
+  argv: readonly string[] = []
 ): Promise<{ ok: true; output: string } | { ok: false; error: string }> {
   try {
-    return { ok: true, output: await runAppleScript(script) };
+    return { ok: true, output: await runAppleScript(script, argv) };
   } catch (error) {
     return {
       ok: false,
@@ -281,16 +326,13 @@ async function getAppleScriptOperationalStatus(): Promise<{
 }
 
 async function openThingsURL(command: string, params?: string): Promise<string> {
+  // Validate before touching Things. The URL is one argv element of `open`,
+  // never a shell string and never AppleScript source. buildTextResponse masks
+  // auth-token in the copy returned to the client; this URL still has the token
+  // Things requires.
+  const url = buildThingsUrl(command, params);
   await assertThingsInstalled();
-  const query = params ? `?${params}` : "";
-  const url = `things:///${command}${query}`;
-
-  try {
-    await runAppleScript(`do shell script "open -g \\"${url}\\""`);
-  } catch {
-    await runCommand("open", ["-g", url]);
-  }
-
+  await runCommand("open", openThingsArgv(url));
   return url;
 }
 
@@ -795,34 +837,6 @@ function buildStructuredProjectPayload(input: StructuredProjectInput) {
       attributes,
     },
   ];
-}
-
-function encodeQueryValue(value: string): string {
-  return encodeURIComponent(value);
-}
-
-function buildURLParams(
-  params: Record<string, string | boolean | string[] | undefined>,
-  newlineKeys = new Set<string>()
-) {
-  const entries: string[] = [];
-
-  for (const [key, value] of Object.entries(params)) {
-    if (value === undefined) continue;
-    if (Array.isArray(value)) {
-      if (value.length === 0) continue;
-      const joined = newlineKeys.has(key) ? value.join("\n") : value.join(",");
-      entries.push(`${encodeQueryValue(key)}=${encodeQueryValue(joined)}`);
-      continue;
-    }
-    if (typeof value === "boolean") {
-      entries.push(`${encodeQueryValue(key)}=${encodeQueryValue(value.toString())}`);
-      continue;
-    }
-    entries.push(`${encodeQueryValue(key)}=${encodeQueryValue(value)}`);
-  }
-
-  return entries.join("&");
 }
 
 async function enrichWriteParams(
@@ -1674,7 +1688,13 @@ server.tool(
 server.tool(
   "log-completed",
   {
-    ids: z.array(z.string()).describe("IDs of todos to move to Logbook"),
+    ids: z
+      .array(
+        z.string().regex(THINGS_ID_PATTERN, "Invalid Things to-do ID")
+      )
+      .min(1)
+      .max(500)
+      .describe("IDs of todos to move to Logbook"),
   },
   async ({ ids }) => {
     const appleScriptStatus = await getAppleScriptOperationalStatus();
@@ -1689,14 +1709,10 @@ server.tool(
       });
     }
 
-    const script = `
-tell application "${THINGS_APP_SCRIPT_TARGET}"
-	repeat with itemID in {${ids.map((id) => `"${id}"`).join(", ")}}
-		log completed to do id (itemID as text)
-	end repeat
-end tell
-    `.trim();
-    const result = await tryAppleScript(script);
+    // IDs are passed as osascript arguments (on run argv), never spliced into
+    // the script source, so they cannot inject AppleScript.
+    const script = buildLogCompletedScript(THINGS_APP_SCRIPT_TARGET);
+    const result = await tryAppleScript(script, ids);
     return buildTextResponse(
       result.ok ? "Logged completed todos" : "Unable to log completed todos",
       result.ok ? { success: true, ids } : { success: false, ids, error: result.error }
@@ -2058,5 +2074,38 @@ server.tool(
   }
 );
 
-const transport = new StdioServerTransport();
-await server.connect(transport);
+if (transportMode === "http" && httpRuntime && httpAudit) {
+  const portRaw = (process.env.THINGS_MCP_PORT ?? "8051").trim();
+  if (!/^\d+$/.test(portRaw) || httpPort < 1 || httpPort > 65535 || Number(portRaw) !== httpPort) {
+    process.stderr.write(
+      `SupaThings MCP: THINGS_MCP_PORT must be an integer from 1 to 65535 (got "${process.env.THINGS_MCP_PORT}")\n`
+    );
+    process.exit(1);
+  }
+
+  const config = httpRuntime;
+  const httpServer = createHttpServer({
+    config,
+    audit: httpAudit,
+    cfVerify: config.cfAccess ? createCfVerifier(config.cfAccess) : null,
+    handleMcp: createStatelessMcpHandler(server),
+  });
+
+  httpServer.listen(httpPort, httpHost, () => {
+    if (!isLoopbackBindHost(httpHost)) {
+      process.stderr.write(
+        `SupaThings MCP: THINGS_MCP_HOST=${httpHost} is not a loopback address. Non-loopback clients are rejected; keep the listener on 127.0.0.1 and expose it only through a tunnel on this Mac.\n`
+      );
+    }
+    process.stderr.write(
+      `SupaThings MCP listening on http://${httpHost}:${httpPort} (auth: bearer${config.cfAccess ? " + cloudflare-access" : ""}, audit log: ${httpAudit?.path})\n`
+    );
+  });
+
+  const shutdown = () => httpServer.close(() => process.exit(0));
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+} else {
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
