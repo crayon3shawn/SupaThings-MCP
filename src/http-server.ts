@@ -3,13 +3,14 @@ import type { AuditLogger } from "./audit-log.js";
 import {
   BodyTooLargeError,
   isHostAllowed,
+  isLoopbackAddress,
   readBodyLimited,
   SlidingWindowLimiter,
   verifyBearer,
   type CfVerifier,
   type HttpConfig,
 } from "./http-security.js";
-import { summarizeArgs, redactDeep } from "./redact.js";
+import { summarizeArgs, redactDeep, maskAuthToken } from "./redact.js";
 import { findForbiddenParam, isToolEnabled, isWriteTool } from "./tool-tiers.js";
 
 export type HttpServerDeps = {
@@ -29,6 +30,19 @@ function sendJson(res: ServerResponse, status: number, body: unknown, extra: Rec
   res.end(JSON.stringify(body));
 }
 
+function closeAfter(req: IncomingMessage, res: ServerResponse) {
+  const drop = () => {
+    if (!req.destroyed) req.destroy();
+  };
+  // writableFinished, not writableEnded: end() sets writableEnded before the
+  // bytes are flushed, and destroying then truncates the response.
+  if (res.writableFinished || res.destroyed) drop();
+  else {
+    res.once("finish", drop);
+    res.once("close", drop);
+  }
+}
+
 const rpcError = (code: number, message: string) => ({
   jsonrpc: "2.0",
   error: { code, message },
@@ -42,10 +56,18 @@ export function createHttpServer(deps: HttpServerDeps): Server {
     const deny = (status: number, event: string, body: unknown, extra: Record<string, string> = {}) => {
       audit.log({ event, status, method: req.method, url: (req.url ?? "").split("?")[0] });
       sendJson(res, status, body, extra);
+      closeAfter(req, res);
     };
 
     try {
-      // 1. Host allowlist (DNS rebinding)
+      // 1. Loopback peer, then Host allowlist. A non-loopback client that sends
+      //    Host: localhost would otherwise skip the rebinding check whenever the
+      //    process is bound beyond 127.0.0.1. cloudflared on this Mac connects
+      //    from 127.0.0.1 and still passes.
+      if (!isLoopbackAddress(req.socket.remoteAddress)) {
+        deny(403, "peer_rejected", { error: "forbidden" });
+        return;
+      }
       if (!isHostAllowed(req.headers.host, config.allowedHosts)) {
         deny(403, "host_rejected", { error: "forbidden" });
         return;
@@ -64,6 +86,8 @@ export function createHttpServer(deps: HttpServerDeps): Server {
       if (req.method !== "POST") {
         res.setHeader("Allow", "POST");
         sendJson(res, 405, rpcError(-32000, "Method not allowed"));
+        // Drop the unread body so a keep-alive connection cannot treat it as the next request.
+        closeAfter(req, res);
         return;
       }
 
@@ -75,7 +99,7 @@ export function createHttpServer(deps: HttpServerDeps): Server {
         if (error instanceof BodyTooLargeError) {
           audit.log({ event: "body_too_large", status: 413, limit: config.maxBodyBytes });
           sendJson(res, 413, rpcError(-32000, "Payload too large"), { Connection: "close" });
-          res.once("finish", () => req.destroy());
+          closeAfter(req, res);
           return;
         }
         throw error;
@@ -101,7 +125,8 @@ export function createHttpServer(deps: HttpServerDeps): Server {
 
       await handleMcp(req, res, parsed);
     } catch (error) {
-      process.stderr.write(`MCP request error: ${error instanceof Error ? error.message : error}\n`);
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`MCP request error: ${maskAuthToken(message)}\n`);
       sendJson(res, 500, rpcError(-32603, "Internal server error"));
     }
   });

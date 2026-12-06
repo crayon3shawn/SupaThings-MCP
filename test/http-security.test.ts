@@ -4,7 +4,10 @@ import {
   createCfVerifier,
   HttpConfigError,
   isHostAllowed,
+  isLoopbackAddress,
+  isLoopbackBindHost,
   loadHttpConfig,
+  MAX_BODY_BYTES_CAP,
   normalizeTeamDomain,
   SlidingWindowLimiter,
   verifyBearer,
@@ -39,9 +42,29 @@ describe("loadHttpConfig", () => {
     expect(() => loadHttpConfig({ THINGS_MCP_TOKEN: "t", THINGS_MCP_ENABLE_TOOLS: "constructor" })).toThrow(/unknown tool/);
   });
 
+  it("trims the bearer token and still rejects a blank one", () => {
+    expect(loadHttpConfig({ THINGS_MCP_TOKEN: "  secret \n" }).token).toBe("secret");
+    expect(() => loadHttpConfig({ THINGS_MCP_TOKEN: " \n " })).toThrow(HttpConfigError);
+  });
+
+  it("rejects non-finite and oversized body limits", () => {
+    expect(() => loadHttpConfig({ THINGS_MCP_TOKEN: "t", THINGS_MCP_MAX_BODY_BYTES: "9".repeat(400) })).toThrow(
+      HttpConfigError
+    );
+    expect(() =>
+      loadHttpConfig({ THINGS_MCP_TOKEN: "t", THINGS_MCP_MAX_BODY_BYTES: String(MAX_BODY_BYTES_CAP + 1) })
+    ).toThrow(/<=/);
+    expect(loadHttpConfig({ THINGS_MCP_TOKEN: "t", THINGS_MCP_MAX_BODY_BYTES: String(MAX_BODY_BYTES_CAP) }).maxBodyBytes).toBe(
+      MAX_BODY_BYTES_CAP
+    );
+  });
+
   it("normalizes the team domain and blocks non-cloudflare hosts", () => {
     expect(normalizeTeamDomain("https://Team.cloudflareaccess.com/")).toBe("team.cloudflareaccess.com");
     expect(() => normalizeTeamDomain("evil.example.com")).toThrow(HttpConfigError);
+    expect(() => normalizeTeamDomain("team.cloudflareaccess.com.evil.com")).toThrow(HttpConfigError);
+    expect(() => normalizeTeamDomain("https://evil.com/team.cloudflareaccess.com")).toThrow(HttpConfigError);
+    expect(() => normalizeTeamDomain("team.cloudflareaccess.com:443")).toThrow(HttpConfigError);
   });
 });
 
@@ -67,6 +90,28 @@ describe("isHostAllowed", () => {
   it("handles IPv6 literals", () => {
     expect(isHostAllowed("[::1]:8051", ["[::1]"])).toBe(true);
     expect(isHostAllowed("[::2]:8051", ["[::1]"])).toBe(false);
+  });
+  it("does not treat lookalike or userinfo hosts as the allowed host", () => {
+    expect(isHostAllowed("localhost.", allowed)).toBe(false);
+    expect(isHostAllowed("localhost@evil.com", allowed)).toBe(false);
+    expect(isHostAllowed("127.0.0.1.evil.com", allowed)).toBe(false);
+  });
+});
+
+describe("isLoopbackAddress", () => {
+  it("accepts loopback and rejects everything else", () => {
+    expect(isLoopbackAddress("127.0.0.1")).toBe(true);
+    expect(isLoopbackAddress("127.0.0.2")).toBe(true);
+    expect(isLoopbackAddress("::1")).toBe(true);
+    expect(isLoopbackAddress("::ffff:127.0.0.1")).toBe(true);
+    expect(isLoopbackAddress("::ffff:10.1.2.3")).toBe(false);
+    expect(isLoopbackAddress("10.1.2.3")).toBe(false);
+    expect(isLoopbackAddress("0.0.0.0")).toBe(false);
+    expect(isLoopbackAddress("localhost")).toBe(false);
+    expect(isLoopbackAddress(undefined)).toBe(false);
+    expect(isLoopbackBindHost("localhost")).toBe(true);
+    expect(isLoopbackBindHost("0.0.0.0")).toBe(false);
+    expect(isLoopbackBindHost("::1")).toBe(true);
   });
 });
 
@@ -119,6 +164,17 @@ describe("Cloudflare Access JWT", () => {
     expect(await verify(await sign({ iss: "https://evil.cloudflareaccess.com" }))).toBe(false);
     expect(await verify(await sign({ exp: Math.floor(Date.now() / 1000) - 120 }))).toBe(false);
     expect(await verify(await sign({ key: other.privateKey }))).toBe(false);
+  });
+
+  it("rejects an alg=none token", async () => {
+    const { verify } = await setup();
+    const b64url = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const none = `${b64url({ alg: "none", typ: "JWT" })}.${b64url({
+      iss: `https://${team}`,
+      aud,
+      exp: Math.floor(Date.now() / 1000) + 300,
+    })}.`;
+    expect(await verify(none)).toBe(false);
   });
 });
 

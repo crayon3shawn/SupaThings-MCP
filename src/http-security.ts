@@ -20,13 +20,26 @@ export type HttpConfig = {
 const DEFAULT_ALLOWED_HOSTS = "localhost,127.0.0.1";
 const CF_DOMAIN_SUFFIX = ".cloudflareaccess.com";
 
+/** Hard ceiling so a huge THINGS_MCP_MAX_BODY_BYTES cannot disable the limit or buffer unbounded input. */
+export const MAX_BODY_BYTES_CAP = 8 * 1024 * 1024;
+
 function parsePositiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
   const raw = env[name]?.trim();
   if (!raw) return fallback;
-  if (!/^\d+$/.test(raw) || Number(raw) <= 0) {
+  if (!/^\d+$/.test(raw)) {
     throw new HttpConfigError(`${name} must be a positive integer (got "${raw}")`);
   }
-  return Number(raw);
+  const value = Number(raw);
+  // Number("9".repeat(400)) is Infinity, which would make `size > max` never true.
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new HttpConfigError(`${name} must be a positive integer (got "${raw}")`);
+  }
+  if (name === "THINGS_MCP_MAX_BODY_BYTES" && value > MAX_BODY_BYTES_CAP) {
+    throw new HttpConfigError(
+      `${name} must be <= ${MAX_BODY_BYTES_CAP} (got "${raw}")`
+    );
+  }
+  return value;
 }
 
 /** Accepts "team", "team.cloudflareaccess.com" or "https://team.cloudflareaccess.com/". */
@@ -42,8 +55,9 @@ export function normalizeTeamDomain(raw: string): string {
 }
 
 export function loadHttpConfig(env: NodeJS.ProcessEnv): HttpConfig {
-  const token = env.THINGS_MCP_TOKEN ?? "";
-  if (!token.trim()) {
+  // Trim so a trailing newline from a plist or env file does not make every request 401.
+  const token = (env.THINGS_MCP_TOKEN ?? "").trim();
+  if (!token) {
     throw new HttpConfigError(
       "THINGS_MCP_TOKEN is required when THINGS_MCP_TRANSPORT=http (refusing to start without authentication)"
     );
@@ -81,6 +95,30 @@ export function loadHttpConfig(env: NodeJS.ProcessEnv): HttpConfig {
     maxBodyBytes: parsePositiveInt(env, "THINGS_MCP_MAX_BODY_BYTES", 1024 * 1024),
     auditLogPath: env.THINGS_MCP_AUDIT_LOG,
   };
+}
+
+// ---- Peer address ---------------------------------------------------------
+
+/**
+ * True for loopback peers. Node may report IPv4 clients as `::ffff:127.0.0.1`
+ * and the whole 127.0.0.0/8 is loopback. Non-loopback TCP clients are rejected
+ * so binding `0.0.0.0` cannot skip the Host allowlist by sending `Host: localhost`.
+ */
+export function isLoopbackAddress(address: string | undefined | null): boolean {
+  if (!address) return false;
+  const value = address.trim().toLowerCase();
+  if (value === "::1" || value === "[::1]") return true;
+  const v4 = value.startsWith("::ffff:") ? value.slice("::ffff:".length) : value;
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(v4);
+  if (!match) return false;
+  const octets = match.slice(1).map(Number);
+  if (octets.some((n) => n > 255)) return false;
+  return octets[0] === 127;
+}
+
+export function isLoopbackBindHost(host: string): boolean {
+  const value = host.trim().toLowerCase();
+  return value === "localhost" || isLoopbackAddress(value);
 }
 
 // ---- Host allowlist -------------------------------------------------------

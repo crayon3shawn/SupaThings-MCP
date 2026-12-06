@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createAuditLogger, resolveAuditLogPath } from "../src/audit-log.js";
-import { maskAuthToken, redactDeep, summarizeArgs } from "../src/redact.js";
+import { maskAuthToken, maskToolResultUrls, redactDeep, summarizeArgs } from "../src/redact.js";
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), "supathings-test-"));
 
@@ -14,6 +14,22 @@ describe("redaction", () => {
     );
     expect(maskAuthToken('Command failed: open -g \\"things:///update?auth-token=SECRET\\"')).not.toContain("SECRET");
     expect(maskAuthToken('{"auth-token":"SECRET"}')).not.toContain("SECRET");
+  });
+  it("masks consecutive tokens (global regex state does not skip a later match)", () => {
+    expect(maskAuthToken("auth-token=A")).toBe("auth-token=***");
+    expect(maskAuthToken("auth-token=B&x=1")).toBe("auth-token=***&x=1");
+  });
+  it("masks only the top-level url in a stdio-style result", () => {
+    const data = {
+      url: "things:///update?auth-token=SECRET&id=1",
+      notes: "password stays",
+      id: "1",
+    };
+    const out = maskToolResultUrls(data);
+    expect(out.url).not.toContain("SECRET");
+    expect(out.notes).toBe("password stays");
+    expect(data.url).toContain("SECRET");
+    expect(maskToolResultUrls({ areas: [{ title: "Home" }] })).toEqual({ areas: [{ title: "Home" }] });
   });
   it("masks nested results without mutating input", () => {
     const input = { content: [{ text: "ok" }], data: { url: "things:///x?auth-token=S&a=1", apiToken: "S", client_secret: "S" } };

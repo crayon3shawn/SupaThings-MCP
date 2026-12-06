@@ -7,7 +7,23 @@ export const MASK = "***";
 
 /** Mask `auth-token=...` occurrences (URLs, error messages, JSON snippets). */
 export function maskAuthToken(value: string): string {
+  // Reset in case a previous global match left lastIndex mid-string.
+  AUTH_TOKEN_PATTERN.lastIndex = 0;
   return value.replace(AUTH_TOKEN_PATTERN, `$1${MASK}`);
+}
+
+/**
+ * Masks a tool result's top-level `url` (the Things URL we hand back to the
+ * client). Other fields, including notes, are left as-is so stdio read results
+ * stay unchanged. Returns the same object when there is nothing to mask.
+ */
+export function maskToolResultUrls<T>(data: T): T {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+  const record = data as Record<string, unknown>;
+  if (typeof record.url !== "string") return data;
+  const masked = maskAuthToken(record.url);
+  if (masked === record.url) return data;
+  return { ...record, url: masked } as T;
 }
 
 export function isSensitiveKey(key: string): boolean {

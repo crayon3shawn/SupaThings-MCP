@@ -7,9 +7,14 @@ The format is loosely based on Keep a Changelog and grouped by release themes.
 ## [Unreleased]
 
 ### Security
-- HTTP mode hardening for remote (cloudflared) use: required `THINGS_MCP_TOKEN` bearer auth (constant-time), optional Cloudflare Access JWT verification (`CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`, via `jose`), Host header allowlist (`THINGS_MCP_ALLOWED_HOSTS`), explicit tool tier allowlist (`THINGS_MCP_ENABLE_TOOLS`), `auth-token` masking in tool output/errors, JSON Lines audit log (`THINGS_MCP_AUDIT_LOG`), write rate limit, body size limit (413), and request timeouts. stdio behavior is unchanged.
+- HTTP mode hardening for remote (cloudflared) use: required `THINGS_MCP_TOKEN` bearer auth (constant-time), optional Cloudflare Access JWT verification (`CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`, via `jose`), Host header allowlist (`THINGS_MCP_ALLOWED_HOSTS`), explicit tool tier allowlist (`THINGS_MCP_ENABLE_TOOLS`), `auth-token` masking in tool output/errors, JSON Lines audit log (`THINGS_MCP_AUDIT_LOG`), write rate limit, body size limit (413), and request timeouts.
 - HTTP mode now rejects `add-todo` `use-clipboard`/`titles` and `add-project` `to-dos`.
 - Fixed AppleScript injection in `log-completed`: to-do IDs are now validated (`THINGS_ID_PATTERN`) and passed to `osascript` as `on run argv` arguments instead of being interpolated into the script source.
+- Things URLs are opened with `open -g <url>` as an `execFile` argument. User data is percent-encoded and the URL must match a strict `things:///` pattern; it is no longer interpolated into `do shell script`.
+- Tool results mask `auth-token` in returned Things URLs in both HTTP and stdio. The URL actually opened still contains the token, so Things updates keep working. Other stdio fields (including notes) are unchanged.
+- HTTP requests are serialized on the shared MCP server so overlapping calls cannot swap transports or responses.
+- Non-loopback TCP clients are rejected. Binding `0.0.0.0` does not make the server reachable off-box; the tunnel must connect from this Mac to `127.0.0.1`.
+- `THINGS_MCP_MAX_BODY_BYTES` rejects non-integers and values above 8 MiB, so a huge number cannot turn the limit into `Infinity`. Early 401/403/405/413 responses close the socket after the response is flushed.
 
 ### Added
 - README section on remote (HTTP) deployment (launchd, cloudflared, Cloudflare Access).

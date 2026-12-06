@@ -274,7 +274,7 @@ Quick release summary:
 
 ## 遠端（HTTP）部署
 
-預設的 stdio 模式完全不受影響。若要透過 cloudflared tunnel 讓遠端 MCP client 連線，請以 HTTP 模式啟動並**務必**啟用下列防護。
+stdio 的工具行為不變，只有回傳的 Things URL 會把 `auth-token` 遮成 `***`（實際用來開啟 Things 的 URL 仍帶 token）。若要透過 cloudflared tunnel 讓遠端 MCP client 連線，請以 HTTP 模式啟動並**務必**啟用下列防護。
 
 ### 環境變數
 
@@ -297,7 +297,7 @@ Quick release summary:
 
 ### 工具分級
 
-HTTP 模式預設只註冊：**所有讀取工具**，以及**單一項目**的安全寫入（`add-todo`、`add-project`、`update`、`update-todo`、`update-project`）。以下預設**不註冊**，需用 `THINGS_MCP_ENABLE_TOOLS` 明確開啟：`empty-trash`、`json`、`create-project-with-headings`、`log-completed`、`app-status`、`version`、`show-quick-entry`、`show`、`show-item`、`search`。未列入分級表的新工具一律不開。HTTP 模式下 `add-todo` 的 `use-clipboard`、`titles` 與 `add-project` 的 `to-dos` 參數會被拒絕。工具回傳的 `auth-token` 一律遮蔽為 `auth-token=***`。
+HTTP 模式預設只註冊：**所有讀取工具**，以及**單一項目**的安全寫入（`add-todo`、`add-project`、`update`、`update-todo`、`update-project`）。以下預設**不註冊**，需用 `THINGS_MCP_ENABLE_TOOLS` 明確開啟：`empty-trash`、`json`、`create-project-with-headings`、`log-completed`、`app-status`、`version`、`show-quick-entry`、`show`、`show-item`、`search`。未列入分級表的新工具一律不開。HTTP 模式下 `add-todo` 的 `use-clipboard`、`titles` 與 `add-project` 的 `to-dos` 參數會被拒絕。工具回傳的 `auth-token` 一律遮蔽為 `auth-token=***`（stdio 的回傳 URL 也一樣）。MCP client 的 `POST` 需帶 `Content-Type: application/json` 與 `Accept: application/json, text/event-stream`。
 
 ### launchd LaunchAgent 範例
 
@@ -373,10 +373,10 @@ cloudflared tunnel --config ~/.cloudflared/supathings-mcp.yml run supathings-mcp
 
 ### 安全注意事項
 
-- 批次（`json`、`create-project-with-headings`、`log-completed`）與 `empty-trash` 預設不開：它們可在一次呼叫中建立／修改大量資料或永久刪除垃圾桶，洩漏 token 時損害最大，且 `log-completed` 會把參數組進 AppleScript。確實需要時再用 `THINGS_MCP_ENABLE_TOOLS` 單獨開啟。
+- 批次（`json`、`create-project-with-headings`、`log-completed`）與 `empty-trash` 預設不開：它們可在一次呼叫中建立／修改大量資料或永久刪除垃圾桶，洩漏 token 時損害最大。`log-completed` 的 to-do ID 只當成 `osascript` 的參數，不會進入腳本原文。確實需要時再用 `THINGS_MCP_ENABLE_TOOLS` 單獨開啟。
 - 讀取工具仍可讀取全部 Things 資料；請把 Bearer token 與 Access service token 視為完整資料存取權限。
 - token 不要寫進 repo；plist 與 log 權限保持 600／0600。Audit log 不記錄 token 與 Authorization header，並遮蔽參數中的 token／secret。
-- 保持 `THINGS_MCP_HOST=127.0.0.1`，只透過 tunnel 對外。
+- 保持 `THINGS_MCP_HOST=127.0.0.1`，只透過 tunnel 對外。伺服器會拒絕非 loopback 的 TCP 連線，因此 tunnel（cloudflared）必須跑在同一台 Mac、連到 `127.0.0.1`。設成 `0.0.0.0` 也不會對區網開放。
 
 ## Attribution
 

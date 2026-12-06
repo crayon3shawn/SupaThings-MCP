@@ -8,7 +8,6 @@ import { promisify } from "util";
 import { DatabaseSync } from "node:sqlite";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import {
   applyLimit,
@@ -29,7 +28,15 @@ import { summarizeProject } from "./project-summary.js";
 import { suggestTaskPlacement } from "./task-placement.js";
 import { createAuditLogger, resolveAuditLogPath } from "./audit-log.js";
 import { createHttpServer, createToolGuard } from "./http-server.js";
-import { createCfVerifier, HttpConfigError, loadHttpConfig } from "./http-security.js";
+import {
+  createCfVerifier,
+  HttpConfigError,
+  isLoopbackBindHost,
+  loadHttpConfig,
+} from "./http-security.js";
+import { createStatelessMcpHandler } from "./mcp-http.js";
+import { maskAuthToken, maskToolResultUrls } from "./redact.js";
+import { buildThingsUrl, buildURLParams, openThingsArgv } from "./things-url.js";
 import {
   buildLogCompletedScript,
   buildOsascriptArgs,
@@ -108,7 +115,7 @@ const server = new McpServer({
 });
 
 const transportMode = process.env.THINGS_MCP_TRANSPORT ?? "stdio";
-const httpHost = process.env.THINGS_MCP_HOST ?? "127.0.0.1";
+const httpHost = process.env.THINGS_MCP_HOST?.trim() || "127.0.0.1";
 const httpPort = parseInt(process.env.THINGS_MCP_PORT ?? "8051", 10);
 
 // HTTP mode: validate security config first (fail closed), then gate/wrap tool registration.
@@ -243,10 +250,10 @@ function buildTextResponse(message: string, data?: unknown) {
     content: [
       {
         type: "text" as const,
-        text: message,
+        text: maskAuthToken(message),
       },
     ],
-    structuredContent: data ? { data } : undefined,
+    structuredContent: data ? { data: maskToolResultUrls(data) } : undefined,
   };
 }
 
@@ -257,7 +264,7 @@ async function runCommand(command: string, args: string[]): Promise<string> {
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Unknown command error";
-    throw new Error(`${command} failed: ${message}`);
+    throw new Error(maskAuthToken(`${command} failed: ${message}`));
   }
 }
 
@@ -319,16 +326,13 @@ async function getAppleScriptOperationalStatus(): Promise<{
 }
 
 async function openThingsURL(command: string, params?: string): Promise<string> {
+  // Validate before touching Things. The URL is one argv element of `open`,
+  // never a shell string and never AppleScript source. buildTextResponse masks
+  // auth-token in the copy returned to the client; this URL still has the token
+  // Things requires.
+  const url = buildThingsUrl(command, params);
   await assertThingsInstalled();
-  const query = params ? `?${params}` : "";
-  const url = `things:///${command}${query}`;
-
-  try {
-    await runAppleScript(`do shell script "open -g \\"${url}\\""`);
-  } catch {
-    await runCommand("open", ["-g", url]);
-  }
-
+  await runCommand("open", openThingsArgv(url));
   return url;
 }
 
@@ -833,34 +837,6 @@ function buildStructuredProjectPayload(input: StructuredProjectInput) {
       attributes,
     },
   ];
-}
-
-function encodeQueryValue(value: string): string {
-  return encodeURIComponent(value);
-}
-
-function buildURLParams(
-  params: Record<string, string | boolean | string[] | undefined>,
-  newlineKeys = new Set<string>()
-) {
-  const entries: string[] = [];
-
-  for (const [key, value] of Object.entries(params)) {
-    if (value === undefined) continue;
-    if (Array.isArray(value)) {
-      if (value.length === 0) continue;
-      const joined = newlineKeys.has(key) ? value.join("\n") : value.join(",");
-      entries.push(`${encodeQueryValue(key)}=${encodeQueryValue(joined)}`);
-      continue;
-    }
-    if (typeof value === "boolean") {
-      entries.push(`${encodeQueryValue(key)}=${encodeQueryValue(value.toString())}`);
-      continue;
-    }
-    entries.push(`${encodeQueryValue(key)}=${encodeQueryValue(value)}`);
-  }
-
-  return entries.join("&");
 }
 
 async function enrichWriteParams(
@@ -2099,20 +2075,28 @@ server.tool(
 );
 
 if (transportMode === "http" && httpRuntime && httpAudit) {
+  const portRaw = (process.env.THINGS_MCP_PORT ?? "8051").trim();
+  if (!/^\d+$/.test(portRaw) || httpPort < 1 || httpPort > 65535 || Number(portRaw) !== httpPort) {
+    process.stderr.write(
+      `SupaThings MCP: THINGS_MCP_PORT must be an integer from 1 to 65535 (got "${process.env.THINGS_MCP_PORT}")\n`
+    );
+    process.exit(1);
+  }
+
   const config = httpRuntime;
   const httpServer = createHttpServer({
     config,
     audit: httpAudit,
     cfVerify: config.cfAccess ? createCfVerifier(config.cfAccess) : null,
-    handleMcp: async (req, res, body) => {
-      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-      await server.connect(transport);
-      await transport.handleRequest(req, res, body);
-      res.on("close", () => { transport.close(); });
-    },
+    handleMcp: createStatelessMcpHandler(server),
   });
 
   httpServer.listen(httpPort, httpHost, () => {
+    if (!isLoopbackBindHost(httpHost)) {
+      process.stderr.write(
+        `SupaThings MCP: THINGS_MCP_HOST=${httpHost} is not a loopback address. Non-loopback clients are rejected; keep the listener on 127.0.0.1 and expose it only through a tunnel on this Mac.\n`
+      );
+    }
     process.stderr.write(
       `SupaThings MCP listening on http://${httpHost}:${httpPort} (auth: bearer${config.cfAccess ? " + cloudflare-access" : ""}, audit log: ${httpAudit?.path})\n`
     );
